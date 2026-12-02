@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import {
   MessageSquare,
@@ -103,8 +103,9 @@ export default function WhatsAppChat() {
 
   // Multi-Send / Broadcast Modal State
   const [showMultiSendModal, setShowMultiSendModal] = useState(false)
-  const [audienceType, setAudienceType] = useState('customers') // 'customers' | 'drivers'
+  const [audienceType, setAudienceType] = useState('customers') // 'customers' | 'drivers' | 'manual'
   const [driverSubType, setDriverSubType] = useState('all') // 'all' | 'incomplete' | 'complete' | 'trial'
+  const [pastedNumbersRaw, setPastedNumbersRaw] = useState('')
   const [audienceSearch, setAudienceSearch] = useState('')
   const [audienceList, setAudienceList] = useState([])
   const [audienceCounts, setAudienceCounts] = useState({
@@ -452,10 +453,32 @@ export default function WhatsAppChat() {
   }, [audienceType, driverSubType, audienceSearch, toast])
 
   useEffect(() => {
-    if (showMultiSendModal) {
+    if (showMultiSendModal && audienceType !== 'manual') {
       fetchAudience()
     }
-  }, [showMultiSendModal, fetchAudience])
+  }, [showMultiSendModal, audienceType, fetchAudience])
+
+  // Parse pasted phone numbers (supports newline, comma, semicolon, tab; strips spaces/dashes; auto-prefixes 91 for 10 digits)
+  const parsedPastedNumbers = useMemo(() => {
+    if (!pastedNumbersRaw.trim()) return []
+    const lines = pastedNumbersRaw.split(/[\n,;\t]+/)
+    const seen = new Set()
+    const valid = []
+    for (const line of lines) {
+      let clean = line.replace(/\D/g, '')
+      if (clean.length === 10) {
+        clean = `91${clean}`
+      }
+      if (clean.length >= 10 && clean.length <= 15 && !seen.has(clean)) {
+        seen.add(clean)
+        valid.push(clean)
+      }
+    }
+    return valid
+  }, [pastedNumbersRaw])
+
+  const activeSelectedCount =
+    audienceType === 'manual' ? parsedPastedNumbers.length : selectedRecipients.size
 
   // Multi-Send Selection Handlers
   const toggleSelectRecipient = (phone) => {
@@ -516,18 +539,30 @@ export default function WhatsAppChat() {
 
   // Multi-Send Dispatcher
   const handleExecuteMultiSend = async () => {
-    if (selectedRecipients.size === 0) {
-      toast.error('Kripya kam se kam ek recipient select karein.')
+    const chosenRecipients =
+      audienceType === 'manual'
+        ? parsedPastedNumbers.map((phone) => ({ phone, name: null, type: 'guest' }))
+        : audienceList
+            .filter((c) => selectedRecipients.has(c.phone))
+            .map((c) => ({
+              phone: c.phone,
+              name: c.name,
+              type: c.type,
+            }))
+
+    if (chosenRecipients.length === 0) {
+      toast.error(
+        audienceType === 'manual'
+          ? 'Kripya kam se kam ek valid mobile number paste karein.'
+          : 'Kripya kam se kam ek recipient select karein.'
+      )
       return
     }
 
-    const chosenRecipients = audienceList
-      .filter((c) => selectedRecipients.has(c.phone))
-      .map((c) => ({
-        phone: c.phone,
-        name: c.name,
-        type: c.type,
-      }))
+    if (chosenRecipients.length > 250) {
+      toast.error('Ek baar me maximum 250 numbers ko hi bheja ja sakta hai.')
+      return
+    }
 
     setMultiSending(true)
     setMultiSendProgress({ sent: 0, total: chosenRecipients.length, done: false, errorCount: 0 })
@@ -1223,6 +1258,23 @@ export default function WhatsAppChat() {
                   <Truck size={14} />
                   <span>Drivers ({audienceCounts.drivers_all || 0})</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAudienceType('manual')
+                    setMultiSendProgress(null)
+                  }}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                    audienceType === 'manual'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'border text-slate-600 dark:text-slate-300 hover:bg-black/5'
+                  }`}
+                  style={audienceType !== 'manual' ? { borderColor: 'var(--border)' } : {}}
+                >
+                  <Phone size={14} />
+                  <span>Paste Numbers ({parsedPastedNumbers.length})</span>
+                </button>
               </div>
 
               {/* Driver Sub-Filters */}
@@ -1262,8 +1314,71 @@ export default function WhatsAppChat() {
             {/* Modal Body - 2 Column Split */}
             <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 overflow-hidden">
               
-              {/* Left Column: Contact Selector (7 cols) */}
+              {/* Left Column: Contact Selector OR Paste Numbers (7 cols) */}
               <div className="lg:col-span-7 flex flex-col border-r overflow-hidden" style={{ borderColor: 'var(--border)' }}>
+                {audienceType === 'manual' ? (
+                  <div className="flex flex-col flex-1 p-4 space-y-3 overflow-y-auto">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h4 className="text-xs font-bold" style={{ color: 'var(--ink)' }}>
+                          Paste Mobile Numbers (हर लाइन या कॉमा से अलग करें)
+                        </h4>
+                        <p className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                          10-digit numbers (e.g. 9876543210) or with +91 — duplicates automatically remove ho jayenge. Max 250 per batch.
+                        </p>
+                      </div>
+                      {pastedNumbersRaw && (
+                        <button
+                          type="button"
+                          onClick={() => setPastedNumbersRaw('')}
+                          className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-500/10 transition-colors"
+                          style={{ borderColor: 'var(--border)' }}
+                        >
+                          Clear All
+                        </button>
+                      )}
+                    </div>
+
+                    <textarea
+                      rows={9}
+                      value={pastedNumbersRaw}
+                      onChange={(e) => setPastedNumbersRaw(e.target.value)}
+                      placeholder={'9876543210\n+91 91234 56789\n9988776655, 8877665544'}
+                      className="w-full rounded-xl border p-3 text-xs font-mono outline-none focus:border-emerald-500 bg-[var(--bg)] resize-none leading-relaxed"
+                      style={{ borderColor: 'var(--border)' }}
+                    />
+
+                    <div className="flex items-center justify-between rounded-lg bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-xs">
+                      <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                        ✅ {parsedPastedNumbers.length} Valid Unique Number{parsedPastedNumbers.length === 1 ? '' : 's'} Ready
+                      </span>
+                      {parsedPastedNumbers.length > 250 && (
+                        <span className="text-[11px] font-bold text-red-600">
+                          Max 250 limit exceeded!
+                        </span>
+                      )}
+                    </div>
+
+                    {parsedPastedNumbers.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                          Parsed Recipients Preview:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border bg-[var(--bg)]" style={{ borderColor: 'var(--border)' }}>
+                          {parsedPastedNumbers.map((num) => (
+                            <span
+                              key={num}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-mono font-medium text-emerald-800 dark:text-emerald-300"
+                            >
+                              +{num}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
                 {/* Search & Bulk Select Controls */}
                 <div className="p-3 border-b space-y-2 surface-card" style={{ borderColor: 'var(--border)' }}>
                   <div className="relative">
@@ -1370,6 +1485,8 @@ export default function WhatsAppChat() {
                     })
                   )}
                 </div>
+                  </>
+                )}
               </div>
 
               {/* Right Column: Composer & Dispatcher (5 cols) */}
@@ -1506,18 +1623,20 @@ export default function WhatsAppChat() {
                   <button
                     type="button"
                     onClick={handleExecuteMultiSend}
-                    disabled={selectedRecipients.size === 0 || multiSending}
+                    disabled={activeSelectedCount === 0 || activeSelectedCount > 250 || multiSending}
                     className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white shadow-md hover:bg-emerald-700 transition-colors disabled:opacity-40"
                   >
                     {multiSending ? (
                       <>
                         <RefreshCw size={15} className="animate-spin" />
-                        <span>Dispatching to {selectedRecipients.size} Contacts...</span>
+                        <span>Dispatching to {activeSelectedCount} Contacts...</span>
                       </>
                     ) : (
                       <>
                         <Send size={15} />
-                        <span>Send to {selectedRecipients.size} Selected {audienceType === 'customers' ? 'Customers' : 'Drivers'}</span>
+                        <span>
+                          Send to {activeSelectedCount} {audienceType === 'manual' ? 'Pasted Numbers' : `Selected ${audienceType === 'customers' ? 'Customers' : 'Drivers'}`}
+                        </span>
                       </>
                     )}
                   </button>
